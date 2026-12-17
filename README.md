@@ -22,7 +22,7 @@ uploaded documents, cites the file, section and page behind every statement, and
 **Technology.** Python 3.12, FastAPI, Mistral AI (`mistral-embed`, `mistral-small-latest`),
 pdfplumber, NumPy, SQLite and Streamlit. No external search, vector-database or RAG libraries are
 used: chunking, BM25, vector search, rank fusion, re-ranking, evidence gates and answer
-verification are implemented in this repository (about 1,700 lines of application code).
+verification are implemented in this repository (about 1,800 lines of application code).
 
 ---
 
@@ -142,21 +142,34 @@ The knowledge base is stored in `./data` and survives restarts.
 
 ### 2.5 Using the web UI
 
-Open <http://localhost:8501>.
+Open <http://localhost:8501>. Before any document is indexed, the page shows how to start:
+
+![Get started view: the Knowledge Base panel on the left and the three steps to upload, index and ask](docs/screenshots/ui-get-started.png)
 
 1. **Upload.** In the sidebar, choose one or more PDF files (up to 30 MB each) and select
-   **Ingest**. Each file reports its status (ingested, duplicate or rejected) with its page, chunk
-   and table counts. Ingested documents are listed in the sidebar.
-2. **Ask.** Type a question in the chat box. Follow-up questions may refer to earlier turns
-   ("and the year before?").
+   **Index documents**. The sidebar then shows how many files were indexed and how long it took,
+   and explains any file that was a duplicate or was rejected. Indexed documents are listed with
+   their page, chunk and table counts; the bin icon deletes a document after a confirmation.
+2. **Ask.** Type a question in the chat box, or pick one of the suggested questions shown before
+   the first question. Follow-up questions may refer to earlier turns ("and the year before?").
+   Each answer shows its response time. Refusals say why: not enough evidence in the documents
+   (yellow) or declined by policy (red). A warning appears only when the evidence check removed
+   statements or could not run.
 3. **Check the sources.** Answers carry numbered markers such as `[1]`. Expand **Sources** to see
-   the file, section, page and text of each cited passage. If the verification step removed a
-   statement, it appears under **Removed by the evidence check**.
-4. **Inspect retrieval (optional).** Turn on **Show retrieval details** in the sidebar to see the
-   rewritten query, the keyword, semantic, fused and re-ranked result lists with their scores, the
-   time spent in each stage and the number of model calls.
+   the file, section, page and text of each cited passage. Statements the verification step
+   removed are listed, with the reason, under **statements removed**.
+4. **Inspect retrieval (optional).** Under **Settings**, turn on **Show retrieval details** to
+   see, under each answer, the detected intent, the evidence-verification status, the rewritten
+   query and keywords, the number of candidates at each retrieval stage, both evidence gates with
+   their thresholds, the final passages with their scores, the time spent in each stage and the
+   number of model calls.
 
-**Clear chat** starts a new conversation; the uploaded documents remain.
+**New conversation** clears the chat; the indexed documents remain.
+
+A comparison question answered as a table, with a citation per row, the part of the question the
+documents do not cover, the sources and the statements removed by the evidence check:
+
+![Comparison answer across two documents, rendered as a table with citations](docs/screenshots/ui-compare-answer.png)
 
 ### 2.6 Using the API
 
@@ -218,7 +231,7 @@ each stage and the number of model calls.
 | Re-ranking | Mistral chat model, graded 0-3 | No second model stack; the grade doubles as an evidence gate |
 | Storage | SQLite with in-memory indexes | Transactional and dependency-free; no external vector database |
 | Hallucination control | Deterministic figure check, then a model-based claim check | Embedding similarity does not measure factual consistency |
-| UI | Streamlit | A chat interface with citations in under 100 lines of Python |
+| UI | Streamlit | A chat interface with citations and retrieval details in plain Python |
 
 ---
 
@@ -230,9 +243,12 @@ Code: [app/ingestion/](app/ingestion/).
 
 **Validation.** A file must have a `.pdf` extension and a `%PDF-` header. Limits are 30 MB per
 file (enforced while the upload is read, so an oversized file is never fully loaded), 10 files per
-request and 400 pages per document. Encrypted or corrupt files are rejected, and parsing runs with
-a timeout. The document identifier is the SHA-256 hash of the file, so an identical re-upload is
-reported as a duplicate. Uploaded files are not stored; only extracted text and vectors are.
+request and 400 pages per document. Encrypted or corrupt files are rejected. Parsing runs in
+worker processes with a timeout: a parse that exceeds it is terminated, not just abandoned, and
+the worker pool is replaced. Other files whose parse was stopped with it are retried once on the
+new pool. A file whose worker crashes is reported as failed; the rest of the upload carries on.
+The document identifier is the SHA-256 hash of the file, so an identical re-upload is reported
+as a duplicate. Uploaded files are not stored; only extracted text and vectors are.
 
 **Extraction.** pdfplumber reads each page. Tables are detected first and converted to Markdown
 rows, together with the short lines directly above them: typically the unit (for example
@@ -284,7 +300,9 @@ configurable (`CHUNK_TARGET_TOKENS`).
 **Storage.** SQLite is the source of truth: one table of documents, one of chunks with their
 metadata and float32 embedding. Each document is written in one transaction, so a failed embedding
 call never leaves a half-ingested document. At start-up the vectors are loaded into one normalized
-NumPy matrix and the BM25 index is rebuilt.
+NumPy matrix and the BM25 index is rebuilt. Deleting a document removes its rows (chunks
+cascade) and rebuilds both indexes as new objects; a query already running keeps the snapshot it
+started with, so it never mixes chunk numbers from before and after the delete.
 
 **Throughput.** Embedding requests dominate ingestion time, followed by PDF parsing; chunking and
 storage take milliseconds. The files of one upload are therefore processed in parallel (up to
@@ -488,6 +506,7 @@ they cannot be omitted or reworded by the model.
 | `POST /ingest` | Upload one or more PDFs (multipart form, repeatable field `files`) |
 | `POST /query` | Ask a question, optionally with the conversation history |
 | `GET /documents` | List ingested documents |
+| `DELETE /documents/{id}` | Delete a document and its chunks (404 if unknown) |
 | `GET /health` | Health check |
 
 **`POST /ingest` response**
@@ -515,7 +534,7 @@ upload can be retried).
  "citations": [{"n": 1, "chunk_id": 87, "filename": "report.pdf",
                 "section": "Financial Statements", "pages": "28", "kind": "table",
                 "snippet": "…"}],
- "disclaimer": null, "removed_claims": [],
+ "disclaimer": null, "removed_claims": [], "verification": "on",
  "timings_ms": {"intent": 610, "retrieval": 1450, "generate": 2100, "verify": 900, "total": 5100},
  "llm_calls": {"intent": 1, "embed": 1, "rerank": 1, "generate": 1, "verify": 1},
  "debug": null}
@@ -526,6 +545,7 @@ upload can be retried).
 | `refusal_reason` | `personal_information`, `investment_advice` or `insufficient_evidence:<similarity \| relevance \| model \| verification>` |
 | `not_covered` | Part of the question the documents did not answer, when the rest was answered |
 | `removed_claims` | Claims removed by verification, with the reason |
+| `verification` | LLM claim check: `on` (ran), `failed` (model call failed; citation and figure checks still applied), `off` (disabled), `skipped`; `null` when no answer was verified |
 | `debug` | With `"debug": true`: the rewritten query and the BM25, dense, fused and re-ranked lists with scores |
 
 Error responses: 413 or 422 for invalid input, 429 when the rate limit is exceeded, 502 when the
