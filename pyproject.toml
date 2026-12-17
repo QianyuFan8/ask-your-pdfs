@@ -1,5 +1,5 @@
 [project]
-name = "rag-10k"
+name = "ask-your-pdfs"
 version = "0.1.0"
 description = "A simple RAG backend for question answering over PDFs: FastAPI + Mistral, with hand-written chunking, BM25, vector search, fusion and re-ranking."
 readme = "README.md"
