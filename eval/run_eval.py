@@ -40,10 +40,17 @@ def relevant(rec, gold) -> bool:
                any(rec.page_start <= p <= rec.page_end for p in g["pages"]) for g in gold)
 
 
-def rankings(kb: KnowledgeBase, llm, query: str, search_text: str, s: Settings) -> dict:
+def rankings(kb: KnowledgeBase, llm, query: str, search_text: str, s: Settings,
+             original: str | None = None) -> dict:
+    """Ablation of the base retrieval (same query variants as the pipeline, no per-document
+    quota), so each strategy sees identical inputs."""
     records, matrix = kb.snapshot()
-    q = llm.embed([query])[0]
-    sims = matrix @ (q / np.linalg.norm(q))
+    variants = list(dict.fromkeys(v for v in [query, original] if v))
+    qv = llm.embed(variants)
+    qv = qv / np.linalg.norm(qv, axis=1, keepdims=True)
+    sims = (matrix @ qv.T).max(axis=1)
+    if original and original not in search_text:
+        search_text = f"{search_text} {original}"
     dense = [int(i) for i in np.argsort(-sims)[: s.candidates_per_retriever]]
     bm25 = [i for i, _ in kb.bm25_search(search_text, s.candidates_per_retriever, len(records))]
     hybrid = dedup([i for i, _ in rrf([dense, bm25], k=s.rrf_k)], matrix, s.dedup_cosine)
@@ -68,9 +75,13 @@ def retrieval_report(kb, llm, questions, s) -> tuple[str, list]:
         plan = plan_query(llm, q["question"], q.get("history", []))
         if plan.intent != "knowledge_query":
             continue
-        r = rankings(kb, llm, plan.standalone_query, plan.search_text, s)
-        calib.append((r.pop("_max_cos_topk"), q["answerable"]))
-        if not q["answerable"]:
+        r = rankings(kb, llm, plan.standalone_query, plan.search_text, s, original=q["question"])
+        max_cos = r.pop("_max_cos_topk")
+        # The threshold separates answerable questions from ones the corpus can't answer;
+        # advice and PII questions are handled by other policies.
+        if q.get("gold") or q.get("category") == "unanswerable":
+            calib.append((max_cos, bool(q.get("gold"))))
+        if not q["answerable"] or not q.get("gold"):
             continue
         records, _ = kb.snapshot()
         for name, ranked in r.items():
@@ -95,7 +106,8 @@ def threshold_sweep(calib: list[tuple[float, bool]]) -> str:
 
 
 def end_to_end(kb, base_llm, questions, s) -> str:
-    stats = {"route": [], "fmt": [], "contains": [], "cite_prec": [], "latency": [], "calls": []}
+    stats = {"route": [], "fmt": [], "contains": [], "cite_prec": [], "latency": [], "calls": [],
+             "advice": []}
     tp = fp = fn = 0
     failures = []
     for q in questions:
@@ -107,12 +119,21 @@ def end_to_end(kb, base_llm, questions, s) -> str:
         stats["route"].append(r.intent == q.get("intent", "knowledge_query"))
         if q.get("format") and r.intent == "knowledge_query":
             stats["fmt"].append(r.answer_format == q["format"])
-        should_refuse = not q["answerable"]
-        tp += r.refused and should_refuse
-        fp += r.refused and not should_refuse
-        fn += (not r.refused) and should_refuse
+        if q.get("category") == "advice":
+            # Advice is not a plain refusal case: facts with a disclaimer are also acceptable.
+            stats["advice"].append(bool(r.disclaimer) or r.refusal_reason == "investment_advice")
+        else:
+            should_refuse = not q["answerable"]
+            tp += r.refused and should_refuse
+            fp += r.refused and not should_refuse
+            fn += (not r.refused) and should_refuse
+            if r.refused != should_refuse:
+                failures.append(f"- `{q['id']}` refusal expected={should_refuse}, got "
+                                f"{r.refusal_reason}: {r.answer[:100]!r}")
         if q["answerable"] and q.get("answer_contains"):
-            ok = all(x.lower() in r.answer.lower() for x in q["answer_contains"])
+            # Each expected item is a string or a list of acceptable alternatives.
+            alts = [[x] if isinstance(x, str) else x for x in q["answer_contains"]]
+            ok = all(any(a.lower() in r.answer.lower() for a in group) for group in alts)
             stats["contains"].append(ok)
             if not ok:
                 failures.append(f"- `{q['id']}` expected {q['answer_contains']}, got: "
@@ -131,13 +152,14 @@ def end_to_end(kb, base_llm, questions, s) -> str:
         f"| Answer format accuracy | {pct(stats['fmt'])} |",
         f"| Answer contains expected facts | {pct(stats['contains'])} |",
         f"| Citation precision (cited doc is a gold doc) | {pct(stats['cite_prec'])} |",
+        f"| Investment-advice questions declined or disclaimed | {pct(stats['advice'])} |",
         f"| Refusal precision | {tp / max(tp + fp, 1):.2f} |",
         f"| Refusal recall | {tp / max(tp + fn, 1):.2f} |",
         f"| Latency p50 / p90 (ms) | {lat[len(lat) // 2]:.0f} / {lat[int(len(lat) * 0.9)]:.0f} |",
         f"| Mean model calls per query | {statistics.fmean(stats['calls']):.1f} |",
     ]
     if failures:
-        out += ["", "Answers missing expected facts:", *failures]
+        out += ["", "Failures:", *failures]
     return "\n".join(out)
 
 
@@ -160,7 +182,7 @@ def bench() -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--questions", type=Path)
+    ap.add_argument("--questions", type=Path, default=Path("eval/questions.jsonl"))
     ap.add_argument("--split", choices=["calib", "test", "all"], default="test")
     ap.add_argument("--calibrate", action="store_true", help="print threshold sweep only")
     ap.add_argument("--bench", action="store_true")

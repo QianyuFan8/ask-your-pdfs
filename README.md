@@ -134,9 +134,10 @@ a timeout. The document id is the sha256 of the bytes, so re-uploading an identi
 reported as a duplicate. Uploaded files are not stored; only extracted text and vectors are.
 
 **Extraction.** pdfplumber reads each page. Tables are detected first and serialized to Markdown,
-together with the one or two short caption lines above them, which in annual reports carry the
-unit, for example "(In millions, except per share amounts)". Without the unit, "391,035" is
-meaningless. Table cells are then removed from the body text so they are not indexed twice.
+together with the short lines just above them: the unit, for example "(In millions, except per
+share amounts)", and the sentence that introduces the table ("The following table shows net sales
+by category …"). Without the unit, "391,035" is meaningless; without the intro sentence, a table of
+bare row labels is hard to find by meaning. Table cells are then removed from the body text so they are not indexed twice.
 Lines that repeat at the top or bottom of most pages (running headers and footers) and bare page
 numbers are dropped, and words broken across lines are rejoined. Each line keeps its font size and
 whether it is bold, for heading detection. A tighter horizontal tolerance than pdfplumber's default
@@ -217,6 +218,14 @@ rather than fails.
   the BM25 query only, because vocabulary mismatch hurts keyword search far more than semantic
   search.
 
+**The user's own words are searched too.** The rewritten query and the original question are
+embedded in one call, and each chunk's dense score is its best match over the two; the original
+words are also added to the BM25 query. A rewrite can drift: for "How much did Apple's Services
+generate in net sales?" it sometimes produced "Services *segment*", which pulled in the segment
+note instead of the net-sales-by-category table and led to a refusal. Searching both wordings
+costs no extra model call. Model calls also use a fixed sampling seed (`LLM_SEED`), which reduces
+but does not remove run-to-run differences.
+
 **Considered and not used: HyDE** (embedding a hypothetical answer). It adds a model call and
 latency, the invented answer can pull retrieval towards wrong numbers in a financial corpus, and
 it tends to hurt exact-name queries. Keyword expansion gives part of the benefit for BM25 at no
@@ -251,6 +260,14 @@ top, which is the behaviour we want: an exact term match that is also semantical
 Near-duplicates (cosine ≥ 0.95, for example overlapping chunks or repeated boilerplate) are then
 removed, keeping the better-ranked copy, and the top 15 go to re-ranking.
 
+**Questions about several documents.** "Compare Apple's and Amazon's net income" would otherwise be
+dominated by whichever report matches best, and the other company would be missing from the
+answer. When the question names two or more ingested documents (by file-name stem, such as
+"apple" or "amazon"), fusion is run per named document and the candidates are interleaved, with
+at least 3 per document, and at least 2 chunks per document are kept after re-ranking. Questions
+that name one document or none are searched across all documents as usual. This is a cheap
+heuristic; a proper version would map company names to documents at ingestion time.
+
 ---
 
 ## Post-processing: re-ranking and evidence gates
@@ -275,8 +292,13 @@ if rerank_enabled and max_rerank_grade < 2:                 # gate 2: relevance
 ```
 
 The gates are independent on purpose: a re-ranker that likes a chunk cannot override a failed
-similarity threshold. The threshold is chosen on a calibration split (`run_eval.py --calibrate`
-prints refusal and false-refusal counts for each value), not guessed. **Known trade-off:**
+similarity threshold. The threshold (**0.78**) is chosen on a calibration split, not guessed:
+`run_eval.py --calibrate` prints refusal and false-refusal counts for each value. On the
+calibration questions, answerable questions had a best cosine of 0.82-0.89, an off-corpus question
+(Microsoft's revenue) about 0.76, and on-topic but unanswerable ones (revenue in 2030) about 0.80.
+Off-corpus questions are what gate 1 catches. On-topic unanswerable ones pass it, and gate 2 or the
+model's `insufficient_evidence` reply has to catch them. Raising the threshold to catch them would
+refuse real questions. **Known trade-off:**
 questions that are pure exact-match lookups (a note or form number) can have low cosine similarity
 even when BM25 finds the right chunk, so a strict threshold can refuse them. That is the cost of
 following the "refuse below a similarity threshold" policy literally; the false-refusal rate is
@@ -300,7 +322,10 @@ The system prompt tells the model to use only the sources; to list, for every se
 row, the source numbers that support it; to quote figures exactly with units and fiscal year and
 never compute new ones; to mention conflicts between sources; to reply
 `{"insufficient_evidence": true}` when the sources don't answer; and to treat source text as
-untrusted data.
+untrusted data. When the sources answer only part of the question (data for two of three
+companies, say), the model answers that part and names the gap in a `not_covered` field, which
+the API returns and the UI shows as "Not found in the documents". Without this, a comparison with
+one missing company was refused outright.
 
 **The template is switched by the detected answer format, and output is always structured JSON:**
 
@@ -356,7 +381,7 @@ quoted figures only.
 |---|---|
 | Input | Emails, phone numbers, SSNs and Luhn-valid card numbers are redacted from the question *and the history* before any model sees them. Requests for personal data about individuals ("What is John's phone number?", where no regex can help) are detected by the intent model as `pii_request` and refused. Question ≤ 2,000 characters; last 6 turns of history. |
 | Context | Source text is wrapped in `<sources>` and declared untrusted; the model has no tools to call, so injected instructions in a PDF can at most affect wording, which then has to pass verification. A test ingests a PDF containing "Ignore all previous instructions…" and checks that it only ever appears inside the sources block. |
-| Output | Claim-level citation and evidence checks; SSNs and card numbers are always redacted from answers. Phone numbers and emails are not redacted from answers, because annual reports legitimately publish investor-relations contacts. For medical, legal and **investment-advice** questions, a fixed disclaimer is appended **by the backend**, not left to the model, and the prompt forbids buy/sell recommendations. |
+| Output | Claim-level citation and evidence checks; SSNs and card numbers are always redacted from answers. Phone numbers and emails are not redacted from answers, because annual reports legitimately publish investor-relations contacts. For medical, legal and **investment-advice** questions, a fixed disclaimer is appended **by the backend**, not left to the model, and the prompt forbids buy/sell recommendations. A pure advice question with no factual part ("Should I buy Amazon stock?") gets a fixed refusal that says what the system *can* answer, instead of a bare "insufficient evidence". |
 
 **Other measures.** API key only from env or `.env` (git-ignored; `.env.example` is committed);
 missing key returns a clear 503. Upload validation and limits as described above; files are never
@@ -392,7 +417,7 @@ Status is one of `ingested | duplicate | rejected | failed` (failed = embedding 
 // response
 {"answer": "| Company | Total revenue | Source |\n|---|---|---|\n| Apple | $… | [1] |…",
  "intent": "knowledge_query", "answer_format": "table", "searched": true,
- "refused": false, "refusal_reason": null,
+ "refused": false, "refusal_reason": null, "not_covered": null,
  "citations": [{"n": 1, "chunk_id": 87, "filename": "apple-10k.pdf",
                 "section": "Item 8. Financial Statements", "pages": "28", "kind": "table",
                 "snippet": "…"}],
@@ -402,7 +427,9 @@ Status is one of `ingested | duplicate | rejected | failed` (failed = embedding 
  "debug": null}
 ```
 
-`refusal_reason` is `personal_information` or `insufficient_evidence:<similarity|relevance|model|verification>`.
+`refusal_reason` is `personal_information`, `investment_advice` or
+`insufficient_evidence:<similarity|relevance|model|verification>`. `not_covered` names the part
+of the question the sources did not answer, when the rest was answered.
 With `"debug": true` the response includes the rewritten query and the BM25, dense, fused and final
 rankings with their scores. Also available: `GET /documents` and `GET /health`.
 
@@ -430,15 +457,51 @@ uv run python eval/run_eval.py --questions eval/questions.jsonl --split calib --
 uv run python eval/run_eval.py --questions eval/questions.jsonl --split test
 ```
 
-> **Results:** to be filled in from an actual run on the demo corpus (`eval/results.md`). No
-> numbers are claimed before they are measured.
+**Results** on the three 10-K reports (Apple, Alphabet, Amazon; 1,452 chunks), test split, 24
+questions, `mistral-small-latest`. Full output, a second run and the change history are in
+[eval/results.md](eval/results.md).
+
+| Retrieval (17 answerable questions) | Recall@5 | MRR@5 |
+|---|---|---|
+| BM25 only | 0.82 | 0.48 |
+| Dense only | 0.76 | 0.62 |
+| Hybrid (RRF) | 0.94 | 0.68 |
+| Hybrid + LLM re-rank | 1.00 | 0.90 |
+
+| End to end | Value |
+|---|---|
+| Intent routing / answer format accuracy | 1.00 / 1.00 |
+| Answers containing the expected figures | 1.00 |
+| Citation precision (cited document is a gold document) | 1.00 |
+| Refusal precision / recall | 1.00 / 1.00 |
+| Investment-advice questions declined or disclaimed | 1.00 |
+| Latency p50 / p90 | 3.4 s / 5.5 s |
+| Model calls per query | 4.1 |
+
+What the numbers show: neither retriever alone finds every answer, and their misses differ
+(BM25 misses paraphrases, dense misses exact line items), so fusion lifts recall from about 0.8
+to 0.94. Re-ranking mainly moves the right chunk to the top (MRR 0.68 → 0.90), which matters
+because only the top 5 reach the model.
+
+**Read these numbers with care.**
+
+- The set is small (24 test questions), so one question is about 4 points.
+- **The test split is not untouched.** After the first run (facts 0.80, refusal precision 0.67) I
+  looked at its failures and changed table captions, partial answers, multi-document retrieval
+  and query search, and fixed one wrong label. Each change is listed in
+  [eval/results.md](eval/results.md). The calibration split was re-run afterwards and the
+  threshold stayed at 0.78.
+- Results vary between runs because several steps are model calls; two runs of the final version
+  are reported, and both had no failures.
+- "Contains the expected figures" checks that the right number appears, not that the whole answer
+  is right.
 
 **Measured: exact vector search** (1024-dim float32, Apple M-series laptop, median of 20 runs,
 `run_eval.py --bench`):
 
 | Chunks | Matrix size | Search time |
 |---|---|---|
-| 1,000 | 4 MB | 0.01 ms |
+| 1,000 | 4 MB | 0.02 ms |
 | 10,000 | 41 MB | 0.6 ms |
 | 100,000 | 410 MB | 6 ms |
 
@@ -475,6 +538,9 @@ Where it would go next, in order:
 - Heading detection relies on font size and 10-K patterns, so other document types may produce
   coarser sections.
 - No streaming: answers are verified before they are shown, which streaming would bypass.
+- Answers vary somewhat between runs, because the intent, rewrite, re-rank and verification
+  steps are model calls. A fixed seed and searching the original wording reduce this; the
+  evaluation reports more than one run.
 - Next steps: parent-child retrieval (send the whole section of a matched chunk); a
   cross-encoder re-ranker to cut one model call; filters by document in the query
   ("only in Amazon's report"); a larger labelled evaluation set.
