@@ -30,6 +30,7 @@ class Line:
     size: float
     top: float
     bottom: float
+    bold: bool = False
 
 
 @dataclass
@@ -67,8 +68,23 @@ def _clean_cell(cell: str | None) -> str:
     return normalize((cell or "").replace("\n", " ")).replace("|", "/")
 
 
+def _merge_symbol_cells(row: list[str]) -> list[str]:
+    """Financial tables often put "$" and "%" in cells of their own: glue them to the number."""
+    row = list(row)
+    for j, cell in enumerate(row):
+        if cell in ("%", ")%", "%)"):
+            k = next((i for i in range(j - 1, -1, -1) if row[i]), None)
+            if k is not None:
+                row[k], row[j] = row[k] + cell, ""
+        elif cell == "$":
+            k = next((i for i in range(j + 1, len(row)) if row[i]), None)
+            if k is not None:
+                row[k], row[j] = "$" + row[k], ""
+    return row
+
+
 def _table_rows(raw: list[list[str | None]]) -> list[list[str]]:
-    rows = [[_clean_cell(c) for c in row] for row in raw]
+    rows = [_merge_symbol_cells([_clean_cell(c) for c in row]) for row in raw]
     rows = [r for r in rows if any(r)]
     if not rows:
         return []
@@ -76,6 +92,13 @@ def _table_rows(raw: list[list[str | None]]) -> list[list[str]]:
     rows = [r + [""] * (width - len(r)) for r in rows]
     keep = [j for j in range(width) if any(r[j] for r in rows)]
     return [[r[j] for j in keep] for r in rows]
+
+
+_BOLD = re.compile(r"bold|black|heavy|semibold|demi", re.I)
+
+
+def _is_bold(fontname: str) -> bool:
+    return bool(_BOLD.search(fontname.split("+")[-1]))
 
 
 def _inside(obj: dict, bbox: tuple[float, float, float, float]) -> bool:
@@ -97,14 +120,17 @@ def _extract_page(page, number: int) -> Page:
     bboxes = [b for b, _ in tables]
     body = page.filter(lambda o: not any(_inside(o, b) for b in bboxes)) if bboxes else page
 
-    for ln in body.extract_text_lines(keep_blank_chars=False):
+    # x_tolerance 1.5 (default 3) keeps tightly kerned display fonts from gluing words together.
+    for ln in body.extract_text_lines(keep_blank_chars=False, x_tolerance=1.5):
         text = normalize(ln["text"])
         if not text:
             continue
-        sizes = [c["size"] for c in ln.get("chars", []) if c.get("size")]
+        chars = [c for c in ln.get("chars", []) if not c["text"].isspace()]
+        sizes = [c["size"] for c in chars if c.get("size")]
+        bold = sum(_is_bold(c.get("fontname", "")) for c in chars) > 0.6 * max(len(chars), 1)
         out.lines.append(
             Line(text=text, size=statistics.fmean(sizes) if sizes else 0.0,
-                 top=ln["top"], bottom=ln["bottom"])
+                 top=ln["top"], bottom=ln["bottom"], bold=bold)
         )
 
     # Attach up to two caption lines right above each table (title, "(In millions)") and drop

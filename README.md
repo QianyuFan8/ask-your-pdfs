@@ -9,7 +9,7 @@ answer.
 - **No search or RAG libraries.** Chunking, BM25, vector search, rank fusion, re-ranking, evidence
   gates and answer verification are implemented in this repository (about 1,900 lines of Python).
 - **Streamlit** chat UI with numbered citations and a Sources panel.
-- Demo corpus: the latest Form 10-K annual reports of Apple, Microsoft and Alphabet
+- Demo corpus: the latest annual reports (Form 10-K) of Apple, Alphabet and Amazon
   (see [scripts/fetch_corpus.md](scripts/fetch_corpus.md)).
 
 ---
@@ -67,7 +67,7 @@ uv run pytest
 **Command-line use of the API:**
 
 ```bash
-curl -F "files=@apple-10k.pdf" -F "files=@microsoft-10k.pdf" http://localhost:8000/ingest
+curl -F "files=@corpus/apple-10k.pdf" -F "files=@corpus/amazon-10k.pdf" http://localhost:8000/ingest
 curl -H "Content-Type: application/json" -d '{"question": "What were Apple'\''s total net sales?"}' http://localhost:8000/query
 ```
 
@@ -138,7 +138,10 @@ together with the one or two short caption lines above them, which in annual rep
 unit, for example "(In millions, except per share amounts)". Without the unit, "391,035" is
 meaningless. Table cells are then removed from the body text so they are not indexed twice.
 Lines that repeat at the top or bottom of most pages (running headers and footers) and bare page
-numbers are dropped, and words broken across lines are rejoined.
+numbers are dropped, and words broken across lines are rejoined. Each line keeps its font size and
+whether it is bold, for heading detection. A tighter horizontal tolerance than pdfplumber's default
+stops tightly kerned display fonts from gluing words together (Amazon's shareholder letter came out
+as "Bewillingtopursue…" before this).
 
 PDFs with no extractable text (scanned documents) are **rejected**, not reported as ingested. OCR
 is out of scope; Mistral's OCR API would be the natural extension.
@@ -155,15 +158,22 @@ is out of scope; Mistral's OCR API would be the natural extension.
 
 **What the chunker does** ([chunker.py](app/ingestion/chunker.py)):
 
-1. **Headings start sections.** A line is a heading if its font is at least 1.2 times the median
-   body size, or if it looks like `PART II`, `Item 7.` or `Note 12`.
+1. **Headings start sections, on two levels.** A bold (or noticeably larger) line that looks
+   like `PART II`, `Item 7.` or `Note 12 –` starts a top-level section. Weight matters: the table of
+   contents and cross-references ("see Note 14 of the Notes to …") use the same words in regular
+   weight. Other short bold lines become sub-sections, so chunks are labelled
+   `Item 1A. Risk Factors > Financial Risks`. Consecutive bold lines (a statement title followed by
+   "(in millions)") form one heading.
 2. **Recursive packing.** Within a section, lines become paragraphs (vertical gaps), paragraphs
    become sentences (a regex aware of abbreviations like `Inc.` and `U.S.`), and sentences are
    packed greedily up to about **300 tokens** (hard cap 500). Over-long sentences are split by
    words. A chunk never crosses a section boundary.
 3. **One sentence of overlap** between neighbouring chunks, so a fact on a boundary is not lost.
 4. **Tables are chunks of their own.** A table with up to 40 rows stays whole. Larger tables are
-   split by rows, with the header and unit caption repeated in every piece.
+   split by rows, with the header and unit caption repeated in every piece. `$` and `%` cells are
+   merged into the adjacent number. **Borderless statements** (no ruling lines, so not detected as
+   tables) are recognized as consecutive lines ending in two or more figures and are kept one row
+   per line instead of being run together as prose.
 5. **Metadata:** file, section, first and last page, and kind (`text` or `table`).
 6. **What is indexed** is `"<file> > <section>\n<chunk text>"`, for both embeddings and BM25. A
    chunk saying "revenue increased 2%" is useless without knowing whose revenue and in which
@@ -460,14 +470,14 @@ Where it would go next, in order:
 ## Limitations and what I would do next
 
 - No OCR: scanned PDFs are rejected.
-- Table detection is heuristic. Borderless tables are sometimes read as plain text, which is still
-  indexed but loses its row and column structure.
+- Table detection is heuristic. Borderless tables are read as text, one row per line, which keeps
+  rows intact but not column alignment; table header rows sometimes end up in the caption line.
 - Heading detection relies on font size and 10-K patterns, so other document types may produce
   coarser sections.
 - No streaming: answers are verified before they are shown, which streaming would bypass.
 - Next steps: parent-child retrieval (send the whole section of a matched chunk); a
   cross-encoder re-ranker to cut one model call; filters by document in the query
-  ("only in Microsoft's report"); a larger labelled evaluation set.
+  ("only in Amazon's report"); a larger labelled evaluation set.
 
 ---
 

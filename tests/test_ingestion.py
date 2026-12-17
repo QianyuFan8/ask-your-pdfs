@@ -87,3 +87,15 @@ def test_large_tables_are_split_with_header_repeated():
     chunks = table_chunks(TableBlock(rows, "(In millions)", 0), "Item 8", 5, max_rows=40)
     assert len(chunks) == 3
     assert all(c.text.startswith("(In millions)\n| Name | Value |") for c in chunks)
+
+
+def test_borderless_statement_rows_stay_on_their_own_lines():
+    from app.ingestion.chunker import chunk_document
+    from app.ingestion.extract import ExtractedDoc, Line, Page
+
+    rows = ["(in millions)", "Year Ended December 31, 2024 2025",
+            "Net product sales $ 272,311 $ 296,266", "Net service sales 365,648 420,658",
+            "Total net sales 637,959 716,924"]
+    page = Page(1, [Line(t, 10, 100 + 12 * i, 110 + 12 * i) for i, t in enumerate(rows)])
+    chunks = chunk_document(ExtractedDoc([page], 10, []), 300, 500, 40)
+    assert chunks[0].text.splitlines() == rows

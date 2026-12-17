@@ -31,20 +31,31 @@ def est_tokens(text: str) -> int:
 
 
 _STRUCT_HEADING = re.compile(
-    r"^(part\s+[ivx]+\b|item\s+\d{1,2}[a-z]?\s*[.:]|note\s+\d{1,2}\b|section\s+\d+)", re.I
+    r"^(part\s+[ivx]+\s*$|item\s+\d{1,2}[a-z]?\s*[.:]|note\s+\d{1,2}\s*[.:\u2013\u2014-])", re.I
 )
+_TOC_ENTRY = re.compile(r"\s\d{1,3}$")  # "Item 7. Management's Discussion ... 23"
+
+
+def heading_level(line: Line, body_size: float) -> int:
+    """1 = Part/Item/Note heading, 2 = sub-heading, 0 = body text.
+
+    Annual reports set real headings in bold; table-of-contents entries and cross-references
+    ("Note 14 of the Notes to ...") use the same words in regular weight, so weight matters.
+    """
+    text = line.text
+    if len(text) < 3 or len(text) > 120 or not re.search(r"[A-Za-z]", text):
+        return 0
+    large = body_size > 0 and line.size >= body_size * 1.2
+    if _STRUCT_HEADING.match(text) and (line.bold or large) and not _TOC_ENTRY.search(text):
+        return 1
+    sentence_like = text.endswith((".", ",", ";", ":")) or len(text.split()) > 12
+    if (line.bold or large) and not sentence_like:
+        return 2
+    return 0
 
 
 def is_heading(line: Line, body_size: float) -> bool:
-    text = line.text
-    if len(text) > 120 or len(text) < 3 or text.endswith((".", ",", ";")) and not \
-            _STRUCT_HEADING.match(text):
-        return False
-    if _STRUCT_HEADING.match(text):
-        return True
-    if not re.search(r"[A-Za-z]", text):
-        return False
-    return body_size > 0 and line.size >= body_size * 1.2
+    return heading_level(line, body_size) > 0
 
 
 # Abbreviations that end with a period but do not end a sentence.
@@ -116,6 +127,19 @@ def table_chunks(table: TableBlock, section: str, page: int, max_rows: int) -> l
 class _Sentence:
     text: str
     page: int
+    row: bool = False  # a line of a statement/table that was not detected as a table
+
+
+_TRAILING_FIGURES = re.compile(r"(?:\s+(?:\$\s?)?\(?-?\d[\d,]*(?:\.\d+)?\)?%?|\s+[—–-]){2,}\s*$")
+
+
+def is_figure_row(line: str) -> bool:
+    """'Total net sales 574,785 637,959 716,924': a row of a borderless table.
+
+    A row ends with at least two figures (or dashes for empty cells); prose that merely
+    mentions "fiscal 2024 and 2023" does not.
+    """
+    return len(line) < 160 and bool(_TRAILING_FIGURES.search(" " + line))
 
 
 class _Packer:
@@ -130,13 +154,16 @@ class _Packer:
             cur = sum(est_tokens(x.text) for x in self.buf)
             if self.buf and cur + est_tokens(piece) > self.target:
                 self.flush(section, overlap=True)
-            self.buf.append(_Sentence(piece, s.page))
+            self.buf.append(_Sentence(piece, s.page, s.row))
 
     def flush(self, section: str, overlap: bool = False) -> None:
         if not self.buf:
             return
+        text = self.buf[0].text
+        for prev, cur in zip(self.buf, self.buf[1:], strict=False):
+            text += ("\n" if prev.row or cur.row else " ") + cur.text
         self.chunks.append(Chunk(
-            text=" ".join(x.text for x in self.buf), section=section,
+            text=text, section=section,
             page_start=self.buf[0].page, page_end=self.buf[-1].page, kind="text",
         ))
         last = self.buf[-1]
@@ -146,6 +173,8 @@ class _Packer:
 
 def chunk_document(doc: ExtractedDoc, target: int, max_tokens: int, table_max_rows: int
                    ) -> list[Chunk]:
+    top, sub = "", ""
+    just_headed = False
     section = ""
     packer = _Packer(target, max_tokens)
     table_out: list[Chunk] = []
@@ -155,19 +184,36 @@ def chunk_document(doc: ExtractedDoc, target: int, max_tokens: int, table_max_ro
     def end_paragraph() -> None:
         nonlocal para
         if para:
-            for sent in split_sentences(_join_lines(para)):
-                packer.add(_Sentence(sent, para_page), section)
+            rows = sum(is_figure_row(ln) for ln in para)
+            if rows >= 2 and rows >= len(para) / 2:
+                # A statement printed without ruling lines: keep one row per line.
+                for ln in para:
+                    packer.add(_Sentence(ln, para_page, row=True), section)
+            else:
+                for sent in split_sentences(_join_lines(para)):
+                    packer.add(_Sentence(sent, para_page), section)
         para = []
 
     for page in doc.pages:
         prev: Line | None = None
         for line in page.lines:
-            if is_heading(line, doc.body_font_size):
+            level = heading_level(line, doc.body_font_size)
+            if level:
                 end_paragraph()
                 packer.flush(section)
-                section = line.text[:120]
+                if level == 1:
+                    top, sub = line.text[:120], ""
+                elif sub and just_headed:
+                    # Consecutive bold lines ("CONSOLIDATED STATEMENTS OF OPERATIONS" then
+                    # "(in millions)") form one heading.
+                    sub = f"{sub} {line.text}"[:120]
+                else:
+                    sub = line.text[:80]
+                just_headed = True
+                section = f"{top} > {sub}" if top and sub else (top or sub)
                 prev = None
                 continue
+            just_headed = False
             gap = line.top - prev.bottom if prev else 0.0
             if prev is None or gap > max(line.size, 1.0) * 0.8:
                 end_paragraph()
