@@ -16,12 +16,14 @@ claim verification. **No third-party RAG library, search library or vector datab
 
 <!-- DEMO VIDEO: replace this comment with the video link GitHub generates on upload. -->
 
+![Get started view: the Knowledge Base panel on the left and the three steps to upload, index and ask](docs/screenshots/ui-get-started.png)
+
 ![Comparison answer across two documents, rendered as a table with a citation per row](docs/screenshots/ui-compare-answer.png)
 
 More detail on every component, the evaluation and performance measurements is in
 [docs/design-notes.md](docs/design-notes.md).
 
-## 1. Requirements covered
+## 1. Features and requirements
 
 | Requirement | Implementation |
 |---|---|
@@ -310,11 +312,6 @@ A Streamlit app ([ui/streamlit_app.py](ui/streamlit_app.py)) at <http://localhos
 - Refusals say why: not enough evidence, or declined by policy.
 - **Show retrieval details** (in Settings) displays the intent, rewritten query, candidate counts
   per stage, gate scores against their thresholds, final passages and stage latencies.
-
-The start page before any document is indexed (the comparison answer is shown at the top of this
-README):
-
-![Get started view: the Knowledge Base panel on the left and the three steps to upload, index and ask](docs/screenshots/ui-get-started.png)
 
 ## 9. Project structure
 
