@@ -53,6 +53,7 @@ def test_dedup_drops_near_duplicates():
     m = np.array([[1, 0], [0.999, 0.0447], [0, 1]], dtype=np.float32)
     m = m / np.linalg.norm(m, axis=1, keepdims=True)
     assert dedup([0, 1, 2], m, 0.95) == [0, 2]
+    assert dedup([0, 1, 2], m, 0.95, kinds=["text", "table", "text"]) == [0, 1, 2]
 
 
 def test_mentioned_documents_matches_file_stems():

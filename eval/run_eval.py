@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import Settings, get_settings  # noqa: E402
 from app.mistral_client import MistralLLM  # noqa: E402
 from app.pipeline import CountingLLM, answer_query  # noqa: E402
+from app.query.guard import DISCLAIMERS  # noqa: E402
 from app.query.intent import plan_query  # noqa: E402
 from app.retrieval.fusion import dedup, rrf  # noqa: E402
 from app.retrieval.rerank import llm_rerank  # noqa: E402
@@ -53,8 +54,12 @@ def rankings(kb: KnowledgeBase, llm, query: str, search_text: str, s: Settings,
         search_text = f"{search_text} {original}"
     dense = [int(i) for i in np.argsort(-sims)[: s.candidates_per_retriever]]
     bm25 = [i for i, _ in kb.bm25_search(search_text, s.candidates_per_retriever, len(records))]
-    hybrid = dedup([i for i, _ in rrf([dense, bm25], k=s.rrf_k)], matrix, s.dedup_cosine)
+    kinds = [r.kind for r in records]
+    hybrid = dedup([i for i, _ in rrf([dense, bm25], k=s.rrf_k)], matrix, s.dedup_cosine, kinds)
     hybrid = hybrid[: s.fused_top_n]
+    # Same as the pipeline: each retriever's top few always reach re-ranking.
+    floor = dense[: s.retriever_floor] + bm25[: s.retriever_floor]
+    hybrid += [i for i in dict.fromkeys(floor) if i not in hybrid]
     grades = llm_rerank(llm, query, [index_text(records[i].filename, records[i].section,
                                                 records[i].text) for i in hybrid])
     if grades is None:
@@ -107,7 +112,7 @@ def threshold_sweep(calib: list[tuple[float, bool]]) -> str:
 
 def end_to_end(kb, base_llm, questions, s) -> str:
     stats = {"route": [], "fmt": [], "contains": [], "cite_prec": [], "latency": [], "calls": [],
-             "advice": []}
+             "advice": [], "disclaimer": []}
     tp = fp = fn = 0
     failures = []
     for q in questions:
@@ -119,7 +124,17 @@ def end_to_end(kb, base_llm, questions, s) -> str:
         stats["route"].append(r.intent == q.get("intent", "knowledge_query"))
         if q.get("format") and r.intent == "knowledge_query":
             stats["fmt"].append(r.answer_format == q["format"])
-        if q.get("category") == "advice":
+        if "expect_disclaimer" in q:
+            # Sensitive-domain handling: the backend's fixed disclaimer, or none for "none".
+            want = DISCLAIMERS.get(q["expect_disclaimer"])
+            ok = r.disclaimer == want
+            stats["disclaimer"].append(ok)
+            if not ok:
+                failures.append(f"- `{q['id']}` disclaimer expected {q['expect_disclaimer']}, "
+                                f"got {r.disclaimer!r} ({r.refusal_reason})")
+        if q.get("category") == "policy":
+            pass  # advice requests: answering with a disclaimer or declining are both acceptable
+        elif q.get("category") == "advice":
             # Advice is not a plain refusal case: facts with a disclaimer are also acceptable.
             stats["advice"].append(bool(r.disclaimer) or r.refusal_reason == "investment_advice")
         else:
@@ -153,6 +168,7 @@ def end_to_end(kb, base_llm, questions, s) -> str:
         f"| Answer contains expected facts | {pct(stats['contains'])} |",
         f"| Citation precision (cited doc is a gold doc) | {pct(stats['cite_prec'])} |",
         f"| Investment-advice questions declined or disclaimed | {pct(stats['advice'])} |",
+        f"| Legal/medical/advice disclaimer correct | {pct(stats['disclaimer'])} |",
         f"| Refusal precision | {tp / max(tp + fp, 1):.2f} |",
         f"| Refusal recall | {tp / max(tp + fn, 1):.2f} |",
         f"| Latency p50 / p90 (ms) | {lat[len(lat) // 2]:.0f} / {lat[int(len(lat) * 0.9)]:.0f} |",

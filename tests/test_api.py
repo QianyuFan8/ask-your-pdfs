@@ -102,6 +102,18 @@ def test_table_answer_has_per_row_sources(setup):
                                         "| Total | 391,035 | [1] |"]
 
 
+def test_question_naming_several_documents_searches_each(setup):
+    client, _, _ = setup
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)),
+           ("globex-10k.pdf", make_report_pdf(pages=5)))
+    r = client.post("/query", json={"question": "Compare acme and globex total net sales",
+                                     "debug": True})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["debug"]["retrieval"]["documents_named"] == ["acme-10k.pdf", "globex-10k.pdf"]
+    assert {c["filename"] for c in body["citations"]} <= {"acme-10k.pdf", "globex-10k.pdf"}
+
+
 def test_similarity_gate_returns_insufficient_evidence(setup, tmp_path):
     client, llm, s = setup
     upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
@@ -124,6 +136,34 @@ def test_financial_advice_gets_fixed_disclaimer(setup):
     upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
     r = client.post("/query", json={"question": "Should I buy the stock given total net sales?"})
     assert "not investment advice" in r.json()["disclaimer"]
+
+
+def test_own_personal_data_is_redacted_and_the_question_still_answered(setup):
+    client, llm, _ = setup
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
+    seen = []
+
+    def capture(messages):
+        seen.append(messages[-1]["content"])
+        return intent(messages)
+
+    llm.handlers["intent"] = capture
+    r = client.post("/query", json={
+        "question": "My email is jane.doe@example.com and my card is 4111 1111 1111 1111. "
+                    "What were total net sales?"}).json()
+    assert "jane.doe@example.com" not in seen[0] and "4111 1111" not in seen[0]
+    assert "[REDACTED_EMAIL]" in seen[0] and "[REDACTED_CARD]" in seen[0]
+    assert not r["refused"] and "391,035" in r["answer"]
+
+
+@pytest.mark.parametrize("domain, phrase", [("legal", "not legal advice"),
+                                            ("medical", "not medical advice")])
+def test_legal_and_medical_questions_get_fixed_disclaimers(setup, domain, phrase):
+    client, llm, _ = setup
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
+    llm.handlers["intent"] = lambda m: {**intent(m), "sensitive_domain": domain}
+    r = client.post("/query", json={"question": "What were total net sales?"}).json()
+    assert phrase in r["disclaimer"]
 
 
 def test_injected_instructions_stay_inside_sources(setup):

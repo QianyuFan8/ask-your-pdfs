@@ -2,8 +2,8 @@
 
 Design notes
 - Tables are detected first. Their cell text is removed from the body text (so it is not indexed
-  twice) and serialized to Markdown together with the 1-2 caption lines above them, which in
-  annual reports usually carry the unit, e.g. "(In millions, except per share amounts)".
+  twice) and serialized to Markdown together with the short lines above them: in reports these
+  often carry the unit ("(in millions)") and the sentence that introduces the table.
 - Body lines keep their average font size so the chunker can detect headings.
 - Repeated headers/footers and bare page numbers are removed after all pages are read.
 """

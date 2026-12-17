@@ -139,7 +139,7 @@ def build() -> str:
         ("Upload + validate", ["type · size · pages", "sha256 dedupe"], False),
         ("Extract", ["pdfplumber text", "tables → Markdown"], False),
         ("Clean", ["headers · footers", "page no. · hyphens"], False),
-        ("Chunk", ["Item / Note sections", "~300 tokens each"], False),
+        ("Chunk", ["heading-based sections", "~300 tokens each"], False),
         ("Embed", ["mistral-embed", "batches of 32"], True),
     ]):
         s.node(sx(i), top, t, ls, mistral=m, accent=acc)

@@ -68,7 +68,7 @@ CANNED = {
     "thanks": "You're welcome! Anything else you'd like to know about your documents?",
     "bye": "Goodbye!",
     "ack": "Great. Ask me anything about your uploaded documents.",
-    "help": "I answer questions about the PDFs you upload (for example annual reports). I search "
+    "help": "I answer questions about the PDFs you upload. I search "
             "them, answer only from what they say, and cite the pages. If the documents don't "
             "contain the answer, I say so.",
 }
@@ -93,8 +93,7 @@ DISCLAIMERS = {
 }
 
 ADVICE_REFUSAL = ("I can't tell you whether to buy, sell or hold a security. I can answer factual "
-                  "questions from the reports, for example about revenue, profitability, segments "
-                  "or the risks a company describes.")
+                  "questions about what the uploaded documents say.")
 PII_REFUSAL = ("I can't help with requests for personal information about individuals. "
                "Ask me about the content of the uploaded documents instead.")
 INSUFFICIENT = "insufficient evidence"

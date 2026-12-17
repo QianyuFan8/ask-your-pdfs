@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,7 +47,7 @@ class RateLimiter:
 def create_app(settings: Settings | None = None, llm: LLMClient | None = None,
                kb: KnowledgeBase | None = None) -> FastAPI:
     s = settings or get_settings()
-    app = FastAPI(title="RAG over PDF annual reports", version="0.1.0")
+    app = FastAPI(title="PDF question answering (RAG)", version="0.1.0")
     app.add_middleware(CORSMiddleware, allow_origins=s.allowed_origins,
                        allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     state = {"kb": kb or KnowledgeBase(s.data_dir), "llm": llm}
@@ -73,15 +75,30 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None,
         if len(files) > s.max_files_per_request:
             raise HTTPException(413, f"at most {s.max_files_per_request} files per request")
         limit = s.max_file_mb * 1024 * 1024
-        results = []
+        results: list[IngestFileResult | None] = []
+        jobs: list[tuple[int, str, bytes]] = []
+        seen: set[str] = set()
         for f in files:
             name = safe_filename(f.filename)
             data = f.file.read(limit + 1)  # never read more than the limit into memory
             if len(data) > limit:
                 results.append(IngestFileResult(filename=name, status="rejected",
                                                 reason=f"file exceeds {s.max_file_mb} MB"))
-                continue
-            results.append(ingest_file(state["kb"], llm_, name, data, s))
+            elif (digest := hashlib.sha256(data).hexdigest()) in seen:
+                # The same file twice in one upload: decided here, so parallel processing
+                # cannot change which copy counts as the duplicate.
+                results.append(IngestFileResult(filename=name, status="duplicate", doc_id=digest,
+                                                reason="identical file already in this upload"))
+            else:
+                seen.add(digest)
+                results.append(None)
+                jobs.append((len(results) - 1, name, data))
+        # Files are processed in parallel: one file's parsing overlaps another's embedding calls.
+        with ThreadPoolExecutor(max_workers=max(1, min(s.ingest_concurrency, len(jobs)))) as pool:
+            futures = {i: pool.submit(ingest_file, state["kb"], llm_, name, data, s)
+                       for i, name, data in jobs}
+            for i, fut in futures.items():
+                results[i] = fut.result()
         return IngestResponse(results=results)
 
     @app.post("/query", response_model=QueryResponse, dependencies=[Depends(limiter)])

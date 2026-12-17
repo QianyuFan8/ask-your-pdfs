@@ -19,11 +19,17 @@ def rrf(ranked_lists: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
     return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
-def dedup(candidates: list[int], matrix: np.ndarray, threshold: float) -> list[int]:
-    """Keep the best-ranked of any pair of chunks whose embeddings are nearly identical."""
+def dedup(candidates: list[int], matrix: np.ndarray, threshold: float,
+          kinds: list[str] | None = None) -> list[int]:
+    """Keep the best-ranked of any pair of chunks whose embeddings are nearly identical.
+
+    With `kinds`, only chunks of the same kind are compared: a table and the prose of the same
+    section can embed very closely (they share the section label) without repeating each other.
+    """
     kept: list[int] = []
     for c in candidates:
-        if kept and float(np.max(matrix[kept] @ matrix[c])) >= threshold:
+        same = [k for k in kept if kinds is None or kinds[k] == kinds[c]]
+        if same and float(np.max(matrix[same] @ matrix[c])) >= threshold:
             continue
         kept.append(c)
     return kept

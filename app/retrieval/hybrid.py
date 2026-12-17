@@ -55,6 +55,7 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
     if original and original.strip() not in search_text:
         search_text = f"{search_text} {original}"
     n = len(records)
+    kinds = [r.kind for r in records]
     bm25_hits = kb.bm25_search(search_text, max(s.candidates_per_retriever, 200), limit=n)
 
     def fuse(allowed: np.ndarray | None, depth: int) -> list[int]:
@@ -66,7 +67,11 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
         bm25_ids = [i for i, _ in bm25_hits if allowed is None or allowed[i]]
         bm25_ids = bm25_ids[: s.candidates_per_retriever]
         fused_ids = [i for i, _ in rrf([dense_ids, bm25_ids], k=s.rrf_k)]
-        return dedup(fused_ids, matrix, s.dedup_cosine)[:depth]
+        head = dedup(fused_ids, matrix, s.dedup_cosine, kinds)[:depth]
+        # RRF favours chunks both retrievers found, so a chunk ranked first by only one of them
+        # can fall outside the top `depth`. Each retriever's top few always reach re-ranking.
+        floor = dense_ids[: s.retriever_floor] + bm25_ids[: s.retriever_floor]
+        return head + [i for i in dict.fromkeys(floor) if i not in head]
 
     # A question that names several documents ("compare Apple, Alphabet and Amazon") gets a
     # candidate quota per document, so one document cannot crowd the others out of the top-k.
@@ -75,7 +80,8 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
         per_doc = max(3, s.fused_top_n // len(docs))
         doc_ids = np.array([r.filename for r in records])
         lists = [fuse(doc_ids == d, per_doc) for d in docs]
-        fused = [i for group in zip(*[lst + [None] * (per_doc - len(lst)) for lst in lists],
+        width = max(len(lst) for lst in lists)
+        fused = [i for group in zip(*[lst + [None] * (width - len(lst)) for lst in lists],
                                     strict=True) for i in group if i is not None]
         top_k = max(top_k, 2 * len(docs))
     else:

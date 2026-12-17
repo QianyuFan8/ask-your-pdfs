@@ -1,7 +1,7 @@
 [project]
 name = "rag-10k"
 version = "0.1.0"
-description = "A simple RAG backend over PDF annual reports: FastAPI + Mistral, with hand-written chunking, BM25, vector search, fusion and re-ranking."
+description = "A simple RAG backend for question answering over PDFs: FastAPI + Mistral, with hand-written chunking, BM25, vector search, fusion and re-ranking."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

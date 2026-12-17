@@ -18,6 +18,7 @@ RUN uv sync --frozen --no-dev --group ui
 
 COPY --chown=app:app app ./app
 COPY --chown=app:app ui ./ui
+COPY --chown=app:app .streamlit ./.streamlit
 
 EXPOSE 8000 8501
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

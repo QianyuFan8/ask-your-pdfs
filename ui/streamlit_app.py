@@ -7,7 +7,7 @@ import streamlit as st
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000")
 
-st.set_page_config(page_title="Ask the Annual Reports", page_icon="📄", layout="wide")
+st.set_page_config(page_title="Ask your PDFs", page_icon="📄", layout="wide")
 
 
 def api(method: str, path: str, **kwargs):
@@ -54,9 +54,8 @@ with st.sidebar:
 
 
 # ---- Chat ----------------------------------------------------------------------------------
-st.title("Ask the Annual Reports")
-st.caption("Answers come only from the uploaded PDFs and cite their sources. "
-           "Not financial advice.")
+st.title("Ask your PDFs")
+st.caption("Answers come only from the uploaded PDFs and cite their sources.")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -100,7 +99,7 @@ for m in st.session_state.messages:
         else:
             st.markdown(m["content"])
 
-if question := st.chat_input("Ask about the uploaded reports…"):
+if question := st.chat_input("Ask about the uploaded documents…"):
     history = [{"role": m["role"], "content": m["content"]}
                for m in st.session_state.messages][-12:]
     st.session_state.messages.append({"role": "user", "content": question})

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from app.config import Settings
@@ -15,7 +17,10 @@ from app.schemas import IngestFileResult
 from app.store import KnowledgeBase, index_text
 
 log = logging.getLogger(__name__)
-_parser_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pdf")
+# PDF parsing is CPU-bound pure Python, so it runs in worker processes: threads would take turns
+# on the GIL. "spawn" avoids forking a process that already runs threads. Workers start lazily.
+_parser_pool = ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1),
+                                   mp_context=multiprocessing.get_context("spawn"))
 
 
 def ingest_file(kb: KnowledgeBase, llm: LLMClient, filename: str, data: bytes, s: Settings

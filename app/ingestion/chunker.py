@@ -1,6 +1,7 @@
 """Structure-aware, recursive chunking.
 
-1. Headings (larger font, or "PART II" / "Item 7." style lines) start a new section.
+1. Headings (bold or larger lines; numbered "Part II" / "Item 7." / "Note 3" lines as top level)
+   start a new section.
 2. Inside a section, lines are joined into paragraphs (vertical gaps), paragraphs into sentences,
    and sentences are packed greedily up to ~chunk_target_tokens, never crossing a section.
 3. Consecutive chunks share one sentence of overlap so a fact on a boundary is not cut in half.
@@ -37,10 +38,11 @@ _TOC_ENTRY = re.compile(r"\s\d{1,3}$")  # "Item 7. Management's Discussion ... 2
 
 
 def heading_level(line: Line, body_size: float) -> int:
-    """1 = Part/Item/Note heading, 2 = sub-heading, 0 = body text.
+    """1 = numbered structural heading (Part/Item/Note), 2 = other heading, 0 = body text.
 
-    Annual reports set real headings in bold; table-of-contents entries and cross-references
-    ("Note 14 of the Notes to ...") use the same words in regular weight, so weight matters.
+    Documents without such numbering get level-2 sections from bold or larger lines. Real
+    headings are set in bold, while tables of contents and cross-references ("see Note 14 ...")
+    use the same words in regular weight, so weight matters.
     """
     text = line.text
     if len(text) < 3 or len(text) > 120 or not re.search(r"[A-Za-z]", text):
