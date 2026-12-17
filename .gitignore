@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+data/
+corpus/
+*.pdf
+!tests/fixtures/*.pdf
+.DS_Store
