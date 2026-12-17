@@ -14,8 +14,6 @@ claim verification. **No third-party RAG library, search library or vector datab
   not support an answer.
 - Applies refusal policies for personal data and for legal, medical and investment advice.
 
-<!-- DEMO VIDEO: replace this comment with the video link GitHub generates on upload. -->
-
 ![Get started view: the Knowledge Base panel on the left and the three steps to upload, index and ask](docs/screenshots/ui-get-started.png)
 
 ![Comparison answer across two documents, rendered as a table with a citation per row](docs/screenshots/ui-compare-answer.png)
