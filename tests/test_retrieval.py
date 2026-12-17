@@ -65,3 +65,23 @@ def test_mentioned_documents_matches_file_stems():
     assert mentioned_documents(recs, "Compare Apple and Amazon revenue") == [
         "apple-10k.pdf", "amazon-10k.pdf"]
     assert mentioned_documents(recs, "What is pineapple revenue?") == []
+
+
+def test_snapshot_taken_before_a_delete_stays_consistent(tmp_path):
+    import numpy as np
+
+    from app.ingestion.chunker import Chunk
+    from app.store import KnowledgeBase
+
+    kb = KnowledgeBase(tmp_path)
+    rng = np.random.default_rng(0)
+    for doc, word in (("a", "alpha"), ("b", "beta")):
+        chunks = [Chunk(f"{word} chunk {i}", "S", 1, 1, "text") for i in range(3)]
+        kb.add_document(doc, f"{doc}.pdf", 1, chunks, rng.normal(size=(3, 8)))
+    records, matrix, bm25 = kb.snapshot()
+    assert kb.delete_document("a") and not kb.delete_document("a")
+
+    hits = kb.bm25_search("beta", 10, limit=len(records), index=bm25)
+    assert hits and all(records[i].filename == "b.pdf" for i, _ in hits)
+    assert len(records) == matrix.shape[0] == 6           # the old snapshot is untouched
+    assert [r.filename for r in kb.snapshot()[0]] == ["b.pdf"] * 3

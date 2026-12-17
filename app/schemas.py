@@ -35,6 +35,7 @@ class QueryResponse(BaseModel):
     disclaimer: str | None
     not_covered: str | None = None
     removed_claims: list[dict]
+    verification: str | None = None  # on | failed | off | skipped; None if nothing was verified
     timings_ms: dict[str, int]
     llm_calls: dict[str, int]
     debug: dict | None = None

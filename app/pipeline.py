@@ -45,6 +45,9 @@ class QueryResult:
     disclaimer: str | None = None
     not_covered: str | None = None
     removed_claims: list[dict] = field(default_factory=list)
+    # LLM claim check: "on" (ran), "failed" (model call failed; citation and figure checks only),
+    # "off" (disabled), "skipped" (nothing left to check); None when no answer was verified.
+    verification: str | None = None
     timings_ms: dict[str, int] = field(default_factory=dict)
     llm_calls: dict[str, int] = field(default_factory=dict)
     debug: dict | None = None
@@ -67,6 +70,7 @@ def _renumber(units: list[Unit], chunks: list[ChunkRecord]) -> tuple[dict[int, i
     for old, new in mapping.items():
         c = chunks[old - 1]
         snippet = c.text if len(c.text) <= 400 else c.text[:400].rsplit(" ", 1)[0] + " …"
+        snippet = redact(snippet, ("ssn", "card"))[0]
         citations.append({"n": new, "chunk_id": c.id, "filename": c.filename,
                           "section": c.section, "pages": c.pages, "kind": c.kind,
                           "snippet": snippet})
@@ -156,16 +160,19 @@ def answer_query(kb: KnowledgeBase, base_llm: LLMClient, question: str, history:
     with _timer(timings, "verify"):
         units, removed, llm_check = verify(llm if s.llm_verify_enabled else None, draft, chunks)
     dbg["llm_verification"] = llm_check
-    removed_out = [{"text": r.text, "reason": r.reason} for r in removed]
+    removed_out = [{"text": redact(r.text, ("ssn", "card"))[0], "reason": r.reason}
+                   for r in removed]
     if not units:
-        return insufficient("verification", removed_claims=removed_out)
+        return insufficient("verification", removed_claims=removed_out, verification=llm_check)
 
     # 6. Output guard + rendering with renumbered citations.
     for u in units:
         u.text = redact(u.text, ("ssn", "card"))[0]
         if u.cells:
             u.cells = [redact(c, ("ssn", "card"))[0] for c in u.cells]
+    not_covered = redact(draft.not_covered, ("ssn", "card"))[0] \
+        if draft.not_covered else None
     mapping, citations = _renumber(units, chunks)
     return done(QueryResult(answer=render(draft, units, mapping), citations=citations,
-                            not_covered=draft.not_covered, removed_claims=removed_out, debug=dbg,
-                            **base))
+                            not_covered=not_covered, removed_claims=removed_out,
+                            verification=llm_check, debug=dbg, **base))

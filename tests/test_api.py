@@ -91,6 +91,17 @@ def test_answer_with_verified_citations(setup):
     assert reasons == ["figure not found in cited sources", "no valid citation"]
     assert r["llm_calls"] == {"intent": 1, "embed": 1, "rerank": 1, "generate": 1, "verify": 1}
     assert r["debug"]["retrieval"]["max_cosine"] > 0
+    assert r["verification"] == "on"
+
+
+def test_failed_claim_check_is_reported_not_hidden(setup):
+    client, llm, _ = setup
+    llm.handlers["verify"] = "not json"  # the LLM claim check fails
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
+    r = client.post("/query", json={"question": "What were total net sales?"}).json()
+    assert r["verification"] == "failed"
+    # Citation and figure checks still apply.
+    assert r["answer"] == "Total net sales were $391,035 million in 2024. [1]"
 
 
 def test_table_answer_has_per_row_sources(setup):
@@ -203,3 +214,28 @@ def test_advice_without_facts_gets_explicit_refusal(setup):
     r = client.post("/query", json={"question": "Should I buy the stock?"}).json()
     assert r["refusal_reason"] == "investment_advice" and "buy, sell or hold" in r["answer"]
     assert "not investment advice" in r["disclaimer"]
+
+
+def test_delete_document_removes_it_from_list_and_search(setup):
+    client, _, _ = setup
+    acme, other = make_report_pdf(pages=4), make_report_pdf(pages=3, with_table=False)
+    upload(client, ("acme-10k.pdf", acme), ("other.pdf", other))
+    docs = {d["filename"]: d for d in client.get("/documents").json()}
+    acme_id, other_chunks = docs["acme-10k.pdf"]["id"], docs["other.pdf"]["chunks"]
+
+    assert client.delete(f"/documents/{acme_id}").json() == {"deleted": acme_id}
+    assert [d["filename"] for d in client.get("/documents").json()] == ["other.pdf"]
+    assert client.get("/health").json()["chunks"] == other_chunks
+
+    assert client.delete(f"/documents/{acme_id}").status_code == 404
+    assert upload(client, ("acme-10k.pdf", acme)).json()["results"][0]["status"] == "ingested"
+
+
+def test_removed_statements_are_redacted_when_nothing_is_left(setup):
+    client, llm, _ = setup
+    llm.handlers["generate"] = lambda m: {"sentences": [
+        {"text": "Card 4111 1111 1111 1111 was charged.", "sources": [_source_with(m, "391,035")]}]}
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
+    r = client.post("/query", json={"question": "What were total net sales?"}).json()
+    assert r["refusal_reason"] == "insufficient_evidence:verification"
+    assert r["removed_claims"] and "4111 1111" not in r["removed_claims"][0]["text"]

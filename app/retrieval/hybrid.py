@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -40,7 +41,7 @@ def mentioned_documents(records: list[ChunkRecord], query: str) -> list[str]:
 
 def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, top_k: int,
              s: Settings, original: str | None = None) -> RetrievalResult:
-    records, matrix = kb.snapshot()
+    records, matrix, bm25 = kb.snapshot()
     if not records:
         return RetrievalResult(hits=[], gate_failed="empty")
 
@@ -49,14 +50,17 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
     # then hide the chunk the original words would have found. Dense similarity per chunk is
     # the best match over the variants.
     variants = list(dict.fromkeys(v.strip() for v in (query, original or "") if v.strip()))
+    t0 = time.perf_counter()
     qvecs = llm.embed(variants)
+    t_embed = time.perf_counter()
     qvecs = qvecs / np.maximum(np.linalg.norm(qvecs, axis=1, keepdims=True), 1e-12)
     sims = (matrix @ qvecs.T).max(axis=1)
     if original and original.strip() not in search_text:
         search_text = f"{search_text} {original}"
     n = len(records)
     kinds = [r.kind for r in records]
-    bm25_hits = kb.bm25_search(search_text, max(s.candidates_per_retriever, 200), limit=n)
+    bm25_hits = kb.bm25_search(search_text, max(s.candidates_per_retriever, 200), limit=n,
+                                 index=bm25)
 
     def fuse(allowed: np.ndarray | None, depth: int) -> list[int]:
         """RRF of dense and BM25 rankings, optionally restricted to some chunks."""
@@ -89,6 +93,7 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
     dense_ids = [int(i) for i in np.argsort(-sims, kind="stable")[: s.candidates_per_retriever]]
     hits = [Retrieved(records[i], float(sims[i]), rank) for rank, i in enumerate(fused, 1)]
 
+    t_search = time.perf_counter()
     grades = None
     if s.rerank_enabled:
         grades = llm_rerank(
@@ -105,6 +110,7 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
                   if any(h.chunk.filename == d for h in hits)]
         hits = firsts + [h for h in hits if h not in firsts]
     hits = hits[:top_k]
+    t_rerank = time.perf_counter()
 
     debug = {
         "documents_named": docs,
@@ -114,6 +120,14 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
         "final": [{"id": h.chunk.id, "cosine": round(h.cosine, 3), "grade": h.grade,
                    "fused_rank": h.fused_rank} for h in hits],
         "rerank": "on" if grades is not None else ("failed" if s.rerank_enabled else "off"),
+        "similarity_threshold": s.similarity_threshold,
+        "min_rerank_score": s.min_rerank_score,
+        # True candidate counts per stage (the id lists above are truncated for readability).
+        "counts": {"bm25": min(len(bm25_hits), s.candidates_per_retriever),
+                   "semantic": len(dense_ids), "fused": len(fused), "final": len(hits)},
+        "timings_ms": {"embed": int((t_embed - t0) * 1000),
+                       "search": int((t_search - t_embed) * 1000),
+                       "rerank": int((t_rerank - t_search) * 1000)},
     }
 
     # Gate 1: the top-k chunks must meet the similarity threshold.

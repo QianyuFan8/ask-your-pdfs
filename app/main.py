@@ -1,4 +1,4 @@
-"""FastAPI application: POST /ingest, POST /query, GET /documents, GET /health."""
+"""FastAPI application: POST /ingest, POST /query, GET/DELETE /documents, GET /health."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None,
     s = settings or get_settings()
     app = FastAPI(title="PDF question answering (RAG)", version="0.1.0")
     app.add_middleware(CORSMiddleware, allow_origins=s.allowed_origins,
-                       allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"])
     state = {"kb": kb or KnowledgeBase(s.data_dir), "llm": llm}
     limiter = RateLimiter(s.rate_limit_per_minute)
 
@@ -69,6 +69,12 @@ def create_app(settings: Settings | None = None, llm: LLMClient | None = None,
     @app.get("/documents")
     def documents() -> list[dict]:
         return state["kb"].documents()
+
+    @app.delete("/documents/{doc_id}", dependencies=[Depends(limiter)])
+    def delete_document(doc_id: str) -> dict:
+        if not state["kb"].delete_document(doc_id):
+            raise HTTPException(404, "document not found")
+        return {"deleted": doc_id}
 
     @app.post("/ingest", response_model=IngestResponse, dependencies=[Depends(limiter)])
     def ingest(files: list[UploadFile] = File(...), llm_: LLMClient = Depends(get_llm)):

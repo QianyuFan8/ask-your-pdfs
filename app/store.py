@@ -134,6 +134,21 @@ class KnowledgeBase:
             self._index(records, vectors)
             return len(records)
 
+    def delete_document(self, doc_id: str) -> bool:
+        """Remove a document and its chunks, then rebuild the in-memory indexes from SQLite.
+
+        The rebuilt indexes are new objects swapped in under the lock, so a query that took a
+        snapshot before the delete keeps searching the indexes it started with.
+        """
+        with self._lock:
+            if not self.has_document(doc_id):
+                return False
+            with self._db:
+                self._db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))  # cascades
+            self.records, self.bm25, self.dense = [], BM25Index(), DenseIndex()
+            self._load()
+            return True
+
     def documents(self) -> list[dict]:
         rows = self._db.execute(
             "SELECT d.id, d.filename, d.pages, d.created_at, COUNT(c.id),"
@@ -147,11 +162,17 @@ class KnowledgeBase:
 
     # ---- search ------------------------------------------------------------------------
     def snapshot(self):
-        """Consistent view for one query (indexes only grow, so lengths are enough)."""
+        """Consistent view for one query: records, vectors and the BM25 index they belong to.
+
+        Ingestion only appends, so the first n entries stay valid; a delete swaps in new index
+        objects, so the BM25 index returned here still matches these records.
+        """
         with self._lock:
             n = len(self.records)
-            return self.records[:n], self.dense.matrix[:n]
+            return self.records[:n], self.dense.matrix[:n], self.bm25
 
-    def bm25_search(self, query: str, top_n: int, limit: int) -> list[tuple[int, float]]:
+    def bm25_search(self, query: str, top_n: int, limit: int,
+                    index: BM25Index | None = None) -> list[tuple[int, float]]:
         with self._lock:
-            return [(i, s) for i, s in self.bm25.search(query, top_n) if i < limit]
+            hits = (index or self.bm25).search(query, top_n)
+            return [(i, s) for i, s in hits if i < limit]

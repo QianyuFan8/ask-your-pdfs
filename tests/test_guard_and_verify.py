@@ -1,5 +1,6 @@
 from app.generation.generate import Draft, Unit, parse_draft
 from app.generation.verify import numbers_supported, verify
+from app.pipeline import _renumber
 from app.query.guard import luhn_ok, redact, small_talk_kind
 from app.store import ChunkRecord
 from tests.fakes import FakeLLM
@@ -23,6 +24,13 @@ def test_redaction_leaves_financial_figures_alone():
     text = "Net sales were $391,035 million in 2024 and 383,285 in 2023 (2023-2024)."
     assert redact(text) == (text, set())
     assert not luhn_ok("1234 5678 9012 3456")
+
+
+def test_output_metadata_redacts_sensitive_figures():
+    chunks = [ChunkRecord(1, "d", "a.pdf", "Item 7", 3, 3, "text",
+                          "The card 4111 1111 1111 1111 appears here.")]
+    _, citations = _renumber([Unit("A claim", [1])], chunks)
+    assert "4111 1111" not in citations[0]["snippet"]
 
 
 def test_numbers_must_match_cited_source():

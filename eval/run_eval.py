@@ -45,7 +45,7 @@ def rankings(kb: KnowledgeBase, llm, query: str, search_text: str, s: Settings,
              original: str | None = None) -> dict:
     """Ablation of the base retrieval (same query variants as the pipeline, no per-document
     quota), so each strategy sees identical inputs."""
-    records, matrix = kb.snapshot()
+    records, matrix, _ = kb.snapshot()
     variants = list(dict.fromkeys(v for v in [query, original] if v))
     qv = llm.embed(variants)
     qv = qv / np.linalg.norm(qv, axis=1, keepdims=True)
@@ -88,7 +88,7 @@ def retrieval_report(kb, llm, questions, s) -> tuple[str, list]:
             calib.append((max_cos, bool(q.get("gold"))))
         if not q["answerable"] or not q.get("gold"):
             continue
-        records, _ = kb.snapshot()
+        records, _, _ = kb.snapshot()
         for name, ranked in r.items():
             ranks = [n for n, i in enumerate(ranked[:K], 1) if relevant(records[i], q["gold"])]
             rows.setdefault(name, []).append((1.0 if ranks else 0.0, 1 / ranks[0] if ranks else 0))
