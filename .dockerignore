@@ -1,0 +1,9 @@
+.venv
+.git
+data
+corpus
+tests
+eval
+.env
+**/__pycache__
+*.pdf
