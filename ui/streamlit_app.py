@@ -70,6 +70,8 @@ def show_answer(res: dict) -> None:
         st.warning(f"**{label}.** {res['answer']}")
     else:
         st.markdown(res["answer"])
+    if res.get("not_covered"):
+        st.caption(f"Not found in the documents: {res['not_covered']}")
     if res.get("disclaimer"):
         st.info(res["disclaimer"])
     meta = [f"intent: {res['intent']}", f"format: {res['answer_format']}",

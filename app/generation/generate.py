@@ -8,6 +8,7 @@ model can never print a citation that we did not check.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 from app.generation.prompts import CHITCHAT_SYSTEM, answer_system
@@ -31,6 +32,7 @@ class Draft:
     units: list[Unit] = field(default_factory=list)
     columns: list[str] = field(default_factory=list)
     insufficient: bool = False
+    not_covered: str | None = None  # model's note on parts of the question the sources miss
 
 
 def sources_block(chunks: list[ChunkRecord]) -> str:
@@ -55,16 +57,26 @@ def _sources(raw) -> list[int]:
 
 def parse_draft(fmt: str, data: dict) -> Draft:
     draft = Draft(fmt=fmt)
+    note = data.get("not_covered")
+    draft.not_covered = note.strip()[:300] if isinstance(note, str) and note.strip() else None
     if data.get("insufficient_evidence") is True:
         draft.insufficient = True
         return draft
     if fmt == "table":
         cols = [str(c) for c in data.get("columns", []) if str(c).strip()]
-        draft.columns = cols
+        # Models sometimes add their own "Source" column despite the instructions: read the
+        # numbers in it as citations and drop the column (we render our own Source column).
+        src_cols = [j for j, c in enumerate(cols) if re.fullmatch(r"\s*sources?\s*", c, re.I)]
+        draft.columns = [c for j, c in enumerate(cols) if j not in src_cols]
         for row in data.get("rows", []):
             cells = [str(c) for c in row.get("cells", [])] if isinstance(row, dict) else []
-            if cols and len(cells) == len(cols):
-                draft.units.append(Unit(" | ".join(cells), _sources(row.get("sources")), cells))
+            if not cols or len(cells) != len(cols):
+                continue
+            sources = _sources(row.get("sources"))
+            for j in src_cols:
+                sources += [int(n) for n in re.findall(r"\d+", cells[j])]
+            kept = [c for j, c in enumerate(cells) if j not in src_cols]
+            draft.units.append(Unit(" | ".join(kept), sorted(set(sources)), kept))
     else:
         key = "sentences" if fmt == "text" else "items"
         for item in data.get(key, []):

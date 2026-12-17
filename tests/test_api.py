@@ -154,3 +154,12 @@ def test_missing_key_gives_clear_503(tmp_path):
     s = Settings(_env_file=None, data_dir=tmp_path, mistral_api_key="")
     r = TestClient(create_app(s)).post("/query", json={"question": "What?"})
     assert r.status_code == 503 and "MISTRAL_API_KEY" in r.json()["detail"]
+
+
+def test_advice_without_facts_gets_explicit_refusal(setup):
+    client, llm, _ = setup
+    upload(client, ("acme-10k.pdf", make_report_pdf(pages=4)))
+    llm.handlers["generate"] = {"insufficient_evidence": True}
+    r = client.post("/query", json={"question": "Should I buy the stock?"}).json()
+    assert r["refusal_reason"] == "investment_advice" and "buy, sell or hold" in r["answer"]
+    assert "not investment advice" in r["disclaimer"]

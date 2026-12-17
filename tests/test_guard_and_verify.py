@@ -60,3 +60,12 @@ def test_parse_table_requires_per_row_sources_shape():
         {"cells": ["broken row"], "sources": [2]}]})
     assert len(d.units) == 1 and d.units[0].cells == ["Return", "30 days"]
     assert parse_draft("text", {"insufficient_evidence": True}).insufficient
+
+
+def test_table_source_column_is_read_as_citations():
+    d = parse_draft("table", {"columns": ["Company", "Revenue", "Source"], "rows": [
+        {"cells": ["Amazon", "$716,924", "[3]"], "sources": []},
+        {"cells": ["Apple", "$478,834", "2"], "sources": [1]}]})
+    assert d.columns == ["Company", "Revenue"]
+    assert [(u.cells, u.sources) for u in d.units] == [
+        (["Amazon", "$716,924"], [3]), (["Apple", "$478,834"], [1, 2])]

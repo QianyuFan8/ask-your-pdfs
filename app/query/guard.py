@@ -92,6 +92,9 @@ DISCLAIMERS = {
     "legal": "This is general information, not legal advice. Please consult a qualified lawyer.",
 }
 
+ADVICE_REFUSAL = ("I can't tell you whether to buy, sell or hold a security. I can answer factual "
+                  "questions from the reports, for example about revenue, profitability, segments "
+                  "or the risks a company describes.")
 PII_REFUSAL = ("I can't help with requests for personal information about individuals. "
                "Ask me about the content of the uploaded documents instead.")
 INSUFFICIENT = "insufficient evidence"

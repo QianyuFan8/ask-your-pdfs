@@ -33,6 +33,7 @@ class QueryResponse(BaseModel):
     refusal_reason: str | None
     citations: list[Citation]
     disclaimer: str | None
+    not_covered: str | None = None
     removed_claims: list[dict]
     timings_ms: dict[str, int]
     llm_calls: dict[str, int]

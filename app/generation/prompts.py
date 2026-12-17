@@ -50,7 +50,8 @@ _FORMATS = {
     ),
     "table": (
         'Answer as a table. JSON: {"insufficient_evidence": false, "columns": ["...", "..."], '
-        '"rows": [{"cells": ["...", "..."], "sources": [1]}]}. Every row has one cell per column.'
+        '"rows": [{"cells": ["...", "..."], "sources": [1]}]}. Every row has one cell per column. '
+        'Do not add a source column: source numbers go only in each row\'s "sources" list.'
     ),
 }
 
@@ -60,10 +61,13 @@ ANSWER_SYSTEM = """You answer questions using ONLY the numbered sources inside <
 - Quote figures exactly as the sources give them, with their units and fiscal year.
   Do not compute new numbers (no sums, differences or growth rates that the sources do not state).
 - If the sources disagree, say so and cite both.
-- If the sources do not contain the answer, reply {{"insufficient_evidence": true}}.
+- If the sources answer only part of the question (e.g. data for some of the companies asked
+  about), answer that part and put a short note of what is missing in "not_covered".
+- If the sources contain nothing that answers the question, reply {{"insufficient_evidence": true}}.
 - {untrusted}
 {extra}
-Output format: {fmt}"""
+Output format: {fmt}
+Optional extra field: "not_covered": "what the sources do not cover" (omit if nothing is missing)."""
 
 FINANCIAL_ADVICE_EXTRA = (
     "- The user asks for investment advice. Report only what the documents state; do not "

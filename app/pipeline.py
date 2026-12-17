@@ -10,7 +10,7 @@ from app.config import Settings
 from app.generation.generate import Draft, Unit, chitchat_reply, generate_answer
 from app.generation.verify import verify
 from app.mistral_client import LLMClient
-from app.query.guard import CANNED, DISCLAIMERS, INSUFFICIENT, PII_REFUSAL, redact
+from app.query.guard import ADVICE_REFUSAL, CANNED, DISCLAIMERS, INSUFFICIENT, PII_REFUSAL, redact
 from app.query.intent import plan_query
 from app.retrieval.hybrid import retrieve
 from app.store import ChunkRecord, KnowledgeBase
@@ -43,6 +43,7 @@ class QueryResult:
     refusal_reason: str | None = None
     citations: list[dict] = field(default_factory=list)
     disclaimer: str | None = None
+    not_covered: str | None = None
     removed_claims: list[dict] = field(default_factory=list)
     timings_ms: dict[str, int] = field(default_factory=dict)
     llm_calls: dict[str, int] = field(default_factory=dict)
@@ -124,15 +125,24 @@ def answer_query(kb: KnowledgeBase, base_llm: LLMClient, question: str, history:
     base = {"intent": plan.intent, "answer_format": plan.answer_format, "searched": True,
             "disclaimer": disclaimer}
 
+    def insufficient(stage: str, **extra) -> QueryResult:
+        if plan.sensitive_domain == "financial_advice":
+            # Nothing factual to report on an advice question: decline the recommendation
+            # explicitly rather than with a bare "insufficient evidence".
+            return done(QueryResult(answer=ADVICE_REFUSAL, refused=True,
+                                    refusal_reason="investment_advice", debug=dbg, **base, **extra))
+        return done(QueryResult(answer=INSUFFICIENT, refused=True,
+                                refusal_reason=f"insufficient_evidence:{stage}", debug=dbg,
+                                **base, **extra))
+
     # 3. Retrieval + evidence gates.
     top_k = s.summary_top_k if plan.answer_format == "summary" else s.final_top_k
     with _timer(timings, "retrieval"):
-        ret = retrieve(kb, llm, plan.standalone_query, plan.search_text, top_k, s)
+        ret = retrieve(kb, llm, plan.standalone_query, plan.search_text, top_k, s,
+                       original=question)
     dbg["retrieval"] = ret.debug
     if ret.gate_failed:
-        return done(QueryResult(answer=INSUFFICIENT, refused=True,
-                                refusal_reason=f"insufficient_evidence:{ret.gate_failed}",
-                                debug=dbg, **base))
+        return insufficient(ret.gate_failed)
     chunks = [h.chunk for h in ret.hits]
 
     # 4. Generation (format-specific template, JSON output).
@@ -140,8 +150,7 @@ def answer_query(kb: KnowledgeBase, base_llm: LLMClient, question: str, history:
         draft = generate_answer(llm, plan.standalone_query, plan.answer_format,
                                 plan.sensitive_domain, chunks)
     if draft.insufficient:
-        return done(QueryResult(answer=INSUFFICIENT, refused=True,
-                                refusal_reason="insufficient_evidence:model", debug=dbg, **base))
+        return insufficient("model")
 
     # 5. Verification: citations, figures, LLM evidence check.
     with _timer(timings, "verify"):
@@ -149,9 +158,7 @@ def answer_query(kb: KnowledgeBase, base_llm: LLMClient, question: str, history:
     dbg["llm_verification"] = llm_check
     removed_out = [{"text": r.text, "reason": r.reason} for r in removed]
     if not units:
-        return done(QueryResult(answer=INSUFFICIENT, refused=True,
-                                refusal_reason="insufficient_evidence:verification",
-                                removed_claims=removed_out, debug=dbg, **base))
+        return insufficient("verification", removed_claims=removed_out)
 
     # 6. Output guard + rendering with renumbered citations.
     for u in units:
@@ -160,4 +167,5 @@ def answer_query(kb: KnowledgeBase, base_llm: LLMClient, question: str, history:
             u.cells = [redact(c, ("ssn", "card"))[0] for c in u.cells]
     mapping, citations = _renumber(units, chunks)
     return done(QueryResult(answer=render(draft, units, mapping), citations=citations,
-                            removed_claims=removed_out, debug=dbg, **base))
+                            not_covered=draft.not_covered, removed_claims=removed_out, debug=dbg,
+                            **base))
