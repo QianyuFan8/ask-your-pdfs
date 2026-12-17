@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -28,22 +29,58 @@ class RetrievalResult:
     debug: dict = field(default_factory=dict)
 
 
+def mentioned_documents(records: list[ChunkRecord], query: str) -> list[str]:
+    """Documents whose name (file stem before the first '-', e.g. 'amazon') the query mentions."""
+    q = query.lower()
+    names = dict.fromkeys(r.filename for r in records)
+    return [f for f in names
+            if (stem := re.split(r"[-_. ]", f.lower())[0]) and len(stem) >= 3
+            and re.search(rf"\b{re.escape(stem)}\b", q)]
+
+
 def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, top_k: int,
-             s: Settings) -> RetrievalResult:
+             s: Settings, original: str | None = None) -> RetrievalResult:
     records, matrix = kb.snapshot()
     if not records:
         return RetrievalResult(hits=[], gate_failed="empty")
 
-    qvec = llm.embed([query])[0]
-    sims = matrix @ (qvec / max(float(np.linalg.norm(qvec)), 1e-12))
+    # Search with the rewritten query and the user's original wording (one embedding call):
+    # a rewrite that drifts ("Services segment" when Services is a product category) cannot
+    # then hide the chunk the original words would have found. Dense similarity per chunk is
+    # the best match over the variants.
+    variants = list(dict.fromkeys(v.strip() for v in (query, original or "") if v.strip()))
+    qvecs = llm.embed(variants)
+    qvecs = qvecs / np.maximum(np.linalg.norm(qvecs, axis=1, keepdims=True), 1e-12)
+    sims = (matrix @ qvecs.T).max(axis=1)
+    if original and original.strip() not in search_text:
+        search_text = f"{search_text} {original}"
     n = len(records)
-    k = min(s.candidates_per_retriever, n)
-    dense_ids = [int(i) for i in np.argsort(-sims, kind="stable")[:k]]
-    bm25_hits = kb.bm25_search(search_text, s.candidates_per_retriever, limit=n)
-    bm25_ids = [i for i, _ in bm25_hits]
+    bm25_hits = kb.bm25_search(search_text, max(s.candidates_per_retriever, 200), limit=n)
 
-    fused = [i for i, _ in rrf([dense_ids, bm25_ids], k=s.rrf_k)]
-    fused = dedup(fused, matrix, s.dedup_cosine)[: s.fused_top_n]
+    def fuse(allowed: np.ndarray | None, depth: int) -> list[int]:
+        """RRF of dense and BM25 rankings, optionally restricted to some chunks."""
+        order = np.argsort(-sims, kind="stable")
+        if allowed is not None:
+            order = order[allowed[order]]
+        dense_ids = [int(i) for i in order[: s.candidates_per_retriever]]
+        bm25_ids = [i for i, _ in bm25_hits if allowed is None or allowed[i]]
+        bm25_ids = bm25_ids[: s.candidates_per_retriever]
+        fused_ids = [i for i, _ in rrf([dense_ids, bm25_ids], k=s.rrf_k)]
+        return dedup(fused_ids, matrix, s.dedup_cosine)[:depth]
+
+    # A question that names several documents ("compare Apple, Alphabet and Amazon") gets a
+    # candidate quota per document, so one document cannot crowd the others out of the top-k.
+    docs = mentioned_documents(records, query)
+    if len(docs) >= 2:
+        per_doc = max(3, s.fused_top_n // len(docs))
+        doc_ids = np.array([r.filename for r in records])
+        lists = [fuse(doc_ids == d, per_doc) for d in docs]
+        fused = [i for group in zip(*[lst + [None] * (per_doc - len(lst)) for lst in lists],
+                                    strict=True) for i in group if i is not None]
+        top_k = max(top_k, 2 * len(docs))
+    else:
+        fused = fuse(None, s.fused_top_n)
+    dense_ids = [int(i) for i in np.argsort(-sims, kind="stable")[: s.candidates_per_retriever]]
     hits = [Retrieved(records[i], float(sims[i]), rank) for rank, i in enumerate(fused, 1)]
 
     grades = None
@@ -56,9 +93,15 @@ def retrieve(kb: KnowledgeBase, llm: LLMClient, query: str, search_text: str, to
                 h.grade = g
             hits.sort(key=lambda h: (-(h.grade or 0), h.fused_rank))
             hits = [h for h in hits if (h.grade or 0) > 0] or hits[:1]
+    if len(docs) >= 2:
+        # Keep the best chunk of every named document, then fill up by rank.
+        firsts = [next(h for h in hits if h.chunk.filename == d) for d in docs
+                  if any(h.chunk.filename == d for h in hits)]
+        hits = firsts + [h for h in hits if h not in firsts]
     hits = hits[:top_k]
 
     debug = {
+        "documents_named": docs,
         "bm25": [{"id": records[i].id, "score": round(sc, 3)} for i, sc in bm25_hits[:10]],
         "dense": [{"id": records[i].id, "cosine": round(float(sims[i]), 3)} for i in dense_ids[:10]],
         "fused": [records[i].id for i in fused],

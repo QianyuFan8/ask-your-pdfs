@@ -101,6 +101,21 @@ def _is_bold(fontname: str) -> bool:
     return bool(_BOLD.search(fontname.split("+")[-1]))
 
 
+def _join_caption(lines: list[str]) -> str:
+    """Join caption lines; prose wraps with spaces, header/figure lines stay on their own line."""
+    text = ""
+    for ln in lines:
+        if not text:
+            text = ln
+        elif text.endswith("-") and ln[:1].islower():
+            text = text[:-1] + ln
+        elif text.endswith(":") or re.search(r"\d\)?%?$", text) or re.search(r"\d\)?%?$", ln):
+            text = f"{text}\n{ln}"
+        else:
+            text = f"{text} {ln}"
+    return text
+
+
 def _inside(obj: dict, bbox: tuple[float, float, float, float]) -> bool:
     x0, top, x1, bottom = bbox
     cx = (obj["x0"] + obj["x1"]) / 2
@@ -133,24 +148,26 @@ def _extract_page(page, number: int) -> Page:
                  top=ln["top"], bottom=ln["bottom"], bold=bold)
         )
 
-    # Attach up to two caption lines right above each table (title, "(In millions)") and drop
-    # them from the body. Captions are short and are not sentences; we stop at the first line
-    # that looks like body text.
+    # Attach the lines right above each table to it: its title, unit line ("(In millions)"),
+    # header rows that the detector missed, and a sentence introducing it ("The following table
+    # shows net sales by segment (dollars in millions):"). We walk upwards over closely spaced
+    # lines and stop at the end of the previous paragraph (a line ending with a full stop).
     used: set[int] = set()
     for bbox, rows in tables:
         edge = bbox[1]
         above = sorted((i for i, ln in enumerate(out.lines) if ln.bottom <= edge + 1),
                        key=lambda i: -out.lines[i].bottom)
         picked: list[int] = []
-        for i in above[:2]:
+        for i in above[:5]:
             ln = out.lines[i]
-            if i in used or edge - ln.bottom > 30 or len(ln.text) > 100 or \
-                    ln.text.endswith(".") and not ln.text.endswith(")."):
+            if i in used or edge - ln.bottom > 30 or len(ln.text) > 200:
+                break
+            if ln.text.endswith(".") and not ln.text.endswith(")."):
                 break
             picked.append(i)
             edge = ln.top
         used.update(picked)
-        caption = " ".join(out.lines[i].text for i in reversed(picked))
+        caption = _join_caption([out.lines[i].text for i in reversed(picked)])
         out.tables.append(TableBlock(markdown_rows=rows, caption=caption, top=bbox[1]))
     out.lines = [ln for i, ln in enumerate(out.lines) if i not in used]
     return out

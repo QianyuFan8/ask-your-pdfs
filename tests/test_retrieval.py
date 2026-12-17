@@ -53,3 +53,14 @@ def test_dedup_drops_near_duplicates():
     m = np.array([[1, 0], [0.999, 0.0447], [0, 1]], dtype=np.float32)
     m = m / np.linalg.norm(m, axis=1, keepdims=True)
     assert dedup([0, 1, 2], m, 0.95) == [0, 2]
+
+
+def test_mentioned_documents_matches_file_stems():
+    from app.retrieval.hybrid import mentioned_documents
+    from app.store import ChunkRecord
+
+    recs = [ChunkRecord(i, "d", f, "", 1, 1, "text", "") for i, f in
+            enumerate(["apple-10k.pdf", "alphabet-10k.pdf", "amazon-10k.pdf", "apple-10k.pdf"])]
+    assert mentioned_documents(recs, "Compare Apple and Amazon revenue") == [
+        "apple-10k.pdf", "amazon-10k.pdf"]
+    assert mentioned_documents(recs, "What is pineapple revenue?") == []

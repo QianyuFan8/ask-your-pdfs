@@ -110,7 +110,8 @@ class MistralLLM:
         return np.asarray(vectors, dtype=np.float32)
 
     def chat(self, messages, *, json_mode=False, temperature=0.0, purpose="chat") -> str:
-        kwargs = {"model": self._s.chat_model, "messages": messages, "temperature": temperature}
+        kwargs = {"model": self._s.chat_model, "messages": messages, "temperature": temperature,
+                  "random_seed": self._s.llm_seed}
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         res = self._with_retries(lambda: self._client.chat.complete(**kwargs))

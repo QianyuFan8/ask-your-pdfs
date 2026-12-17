@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     embed_batch_size: int = 32
     llm_timeout_s: float = 60.0
     llm_max_retries: int = 4
+    llm_seed: int = 7  # fixed sampling seed: fewer run-to-run differences (not a guarantee)
 
     # Storage
     data_dir: Path = Path("data")
@@ -42,7 +43,7 @@ class Settings(BaseSettings):
     rerank_enabled: bool = True
 
     # Evidence gates (calibrated on eval/questions_calib.jsonl)
-    similarity_threshold: float = 0.70
+    similarity_threshold: float = 0.78
     min_rerank_score: int = 2
 
     # Post-generation verification
